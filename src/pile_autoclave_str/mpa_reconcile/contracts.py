@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from ..yard_ckpt.contracts import ResubmitAdjudication
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ class KettleReconcileReport:
     parity: ParityAuditRecord
     rack_drifts: tuple[RackDriftMetric, ...]
     flags: tuple[dict[str, Any], ...]
+    adjudication: ResubmitAdjudication | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -84,9 +87,11 @@ class ReconcileOverview:
     max_parity_diff: float
     recent_snapshots: tuple[dict[str, Any], ...]
     recent_flags: tuple[dict[str, Any], ...]
+    recent_adjudications: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["recent_snapshots"] = list(self.recent_snapshots)
         data["recent_flags"] = list(self.recent_flags)
+        data["recent_adjudications"] = list(self.recent_adjudications)
         return data

@@ -24,7 +24,10 @@ PYTHONPATH=src python3 -m pile_autoclave_str.cli bench --items 600 --batches 30
 # 5. 运行并发乐观锁冲突、曲线回滚隔离与幂等重放演练
 PYTHONPATH=src python3 -m pile_autoclave_str.cli fault-replay
 
-# 6. 启动本地标准库 HTTP 诊断与聚合接口服务（默认端口 18488）
+# 6. 运行回滚补提压测（乱序补提与干净整釜比特一致，耗时/峰值内存增幅 ≤1.5 倍）
+PYTHONPATH=src python3 -m pile_autoclave_str.cli rollback-stress
+
+# 7. 启动本地标准库 HTTP 诊断与聚合接口服务（默认端口 18488）
 PYTHONPATH=src python3 -m pile_autoclave_str.cli serve --host 127.0.0.1 --port 18488
 ```
 
@@ -61,7 +64,12 @@ PYTHONPATH=src python3 -m pile_autoclave_str.cli serve --host 127.0.0.1 --port 1
 | `POST /api/pile/kettles` | 提交蒸压釜微批样本，执行筛选、对账、闸门校验与幂等版本更新 |
 | `GET /api/pile/curves` | 查询 SQLite WAL 中全部养护曲线版本（含激活、历史与隔离状态） |
 | `POST /api/pile/rollback` | 将激活养护曲线原子回滚至指定版本并隔离异常版本 |
-| `GET /api/pile/reconcile` | 获取最近提交的蒸压釜 MPa 误差对账摘要与跨架位漂移遥测 |
+| `GET /api/pile/reconcile` | 获取最近提交的蒸压釜 MPa 误差对账摘要与跨架位漂移遥测（不含废版告警） |
+| `GET /api/pile/adjudications` | 查询旧号补提裁定证据（可按 `commit_key` 过滤） |
+
+## 旧号补提裁定
+
+曲线回滚后，原提交键（旧号）的重试由系统在写事务内裁定并留存证据：同一釜原数据（规范键指纹一致）且原绑定版本已被隔离时，允许按当前激活曲线补提（响应 `status=resubmitted`，附 `adjudication` 证据）；改过读数的重传返回 `409` 冲突；过期修订期望的提交不会留下暂挂记录；其余同指纹重试保持幂等重放，绝不返回废版早强。乱序分批补提与干净整釜提交的早强结果比特一致。
 
 ## 可选容器化部署
 

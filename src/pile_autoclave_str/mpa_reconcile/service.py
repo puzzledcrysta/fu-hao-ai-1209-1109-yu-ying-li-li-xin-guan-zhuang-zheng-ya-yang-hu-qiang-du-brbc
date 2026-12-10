@@ -167,14 +167,19 @@ class MpaReconciliationService:
                 new_step_index=proposal.next_step_index, snapshot=snap,
                 flagged_racks=db_flags, payload=summary_payload,
             )
-            final_status = "idempotent_replay" if entry.was_replay else "committed"
         else:
             entry = self._store.record_held_kettle(
                 commit_key=commit_key, kettle_id=kettle_id, batch_digest=receipt.batch_digest,
-                curve_version=pinned.version, revision_token=pinned.revision_token,
+                expected_version=pinned.version if expected_version is None else expected_version,
+                expected_revision_token=pinned.revision_token if expected_revision_token is None else expected_revision_token,
                 flagged_racks=db_flags, payload=summary_payload,
             )
-            final_status = "idempotent_replay" if entry.was_replay else "held"
+        if entry.was_resubmit:
+            final_status = "resubmitted"
+        elif entry.was_replay:
+            final_status = "idempotent_replay"
+        else:
+            final_status = "committed" if approved else "held"
 
         return KettleReconcileReport(
             commit_key, kettle_id, final_status, entry.was_replay, entry.curve_version, entry.revision_token,
@@ -184,18 +189,27 @@ class MpaReconciliationService:
             round(merged_micro.mean_pred_mpa, 6), round(merged_micro.mean_obs_mpa, 6),
             drift_spread, "APPROVE" if approved else "HOLD", tuple(gate_reasons),
             parity_audit, rack_drifts, tuple(f.to_dict() for f in screening.flags),
+            adjudication=entry.adjudication,
         )
 
     def build_reconcile_overview(self, limit: int = 20) -> ReconcileOverview:
-        """Summarize recent persisted MPa reconciliation snapshots and flagged racks."""
+        """Summarize recent persisted MPa reconciliation snapshots and flagged racks.
+
+        Only effective alerts are surfaced: flags recorded under curve versions
+        that a rollback has since quarantined are excluded (they remain in the
+        raw flagged_racks audit trail), and recent old-number resubmission
+        adjudications are attached as evidence.
+        """
         active = self._store.get_active_curve()
         stats = self._store.get_stats()
         snaps = self._store.list_recent_snapshots(limit=limit)
-        flags = self._store.list_flagged_racks(limit=limit)
+        flags = self._store.list_effective_flagged_racks(limit=limit)
+        adjudications = self._store.list_adjudications(limit=limit)
         avg_rmse = round(math.fsum(s.rmse_mpa for s in snaps) / len(snaps), 6) if snaps else 0.0
         max_parity = max((s.parity_max_diff for s in snaps), default=0.0)
         return ReconcileOverview(
             active.version, active.revision_token, stats.total_curves, stats.quarantined_curves,
             len(snaps), avg_rmse, max_parity,
             tuple(s.to_dict() for s in snaps), tuple(f.to_dict() for f in flags),
+            tuple(a.to_dict() for a in adjudications),
         )

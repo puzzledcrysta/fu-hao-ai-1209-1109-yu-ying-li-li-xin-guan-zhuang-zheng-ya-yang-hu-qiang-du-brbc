@@ -7,6 +7,7 @@ from .contracts import (
     IdempotencyConflictError,
     KettleCommitEntry,
     OptimisticLockConflict,
+    ResubmitAdjudication,
     RollbackReceipt,
     StrengthSnapshot,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "IdempotencyConflictError",
     "KettleCommitEntry",
     "OptimisticLockConflict",
+    "ResubmitAdjudication",
     "RollbackReceipt",
     "StrengthSnapshot",
     "YardCheckpointStore",

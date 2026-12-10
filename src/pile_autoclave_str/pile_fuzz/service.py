@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import statistics
 import tempfile
 import time
 import tracemalloc
@@ -20,7 +21,13 @@ from ..slurry_norm.service import SlurryNormalizer
 from ..steam_judge.service import SteamQualityJudge
 from ..yard_ckpt.contracts import OptimisticLockConflict
 from ..yard_ckpt.service import YardCheckpointStore
-from .contracts import FaultReplayResult, FiveModeParityResult, FuzzSuiteReport, MemoryBenchResult
+from .contracts import (
+    FaultReplayResult,
+    FiveModeParityResult,
+    FuzzSuiteReport,
+    MemoryBenchResult,
+    RollbackStressResult,
+)
 
 
 class PileVerificationHarness:
@@ -201,6 +208,94 @@ class PileVerificationHarness:
             store.close()
             if tmp_ctx is not None:
                 tmp_ctx.cleanup()
+
+    def run_rollback_stress(self, cycles: int = 24, pile_count: int = 24, budget_ratio: float = 1.5) -> RollbackStressResult:
+        """Stress rollback + adjudicated old-number resubmission against clean commits.
+
+        Each cycle first resets the active curve to genesis, then commits a
+        clean full kettle in one batch (baseline), rolls the curve back, and
+        retries the same commit_key as shuffled micro-batches, triggering an
+        adjudicated resubmission. Baseline and resubmission therefore derive
+        from the identical pinned curve state, so the resubmitted curve
+        weights must be bit-identical to the clean full-kettle commit, and
+        the resubmission's per-call elapsed time and tracemalloc peak must
+        stay within ``budget_ratio`` of the clean commit baseline.
+        """
+        total_cycles = max(1, int(cycles))
+        store = YardCheckpointStore(":memory:")
+        try:
+            svc = MpaReconciliationService(store)
+            cutoff_ts = 1760004000
+            clean_times: list[float] = []
+            resubmit_times: list[float] = []
+            clean_peak_kb = 0.0
+            resubmit_peak_kb = 0.0
+            resubmitted = 0
+            max_weight_diff = 0.0
+            max_bias_diff = 0.0
+            was_tracing = tracemalloc.is_tracing()
+            if not was_tracing:
+                tracemalloc.start()
+            try:
+                for idx in range(total_cycles):
+                    # Reset to genesis so baseline and resubmission share the
+                    # exact same pinned curve state within this cycle.
+                    if store.get_active_curve().version != 1:
+                        store.rollback_to_version(target_version=1, reason="rollback_stress_reset")
+                    records = self.generate_synthetic_kettle(
+                        pile_count, 2, 0, 0, 0, cutoff_ts=cutoff_ts, seed=self._seed + 9100 + idx,
+                    )
+                    # Baseline: clean full-kettle commit of the original order.
+                    tracemalloc.reset_peak()
+                    t0 = time.perf_counter()
+                    svc.process_kettle_submission(
+                        commit_key=f"STRESS-RB-{idx}", kettle_id="AC-02",
+                        records=records, cutoff_ts=cutoff_ts,
+                        micro_batch_size=max(1, len(records)),
+                    )
+                    clean_times.append(time.perf_counter() - t0)
+                    clean_peak_kb = max(clean_peak_kb, tracemalloc.get_traced_memory()[1] / 1024.0)
+                    clean_curve = store.get_active_curve()
+
+                    # Stress: roll the curve back, then retry the same order as
+                    # shuffled micro-batches (adjudicated resubmission).
+                    store.rollback_to_version(target_version=1, reason="rollback_stress")
+                    rng = random.Random(self._seed + 7331 + idx)
+                    shuffled = list(records)
+                    rng.shuffle(shuffled)
+                    tracemalloc.reset_peak()
+                    t0 = time.perf_counter()
+                    re_rep = svc.process_kettle_submission(
+                        commit_key=f"STRESS-RB-{idx}", kettle_id="AC-02",
+                        records=shuffled, cutoff_ts=cutoff_ts, micro_batch_size=5,
+                    )
+                    resubmit_times.append(time.perf_counter() - t0)
+                    resubmit_peak_kb = max(resubmit_peak_kb, tracemalloc.get_traced_memory()[1] / 1024.0)
+                    if re_rep.status == "resubmitted":
+                        resubmitted += 1
+                    resubmit_curve = store.get_active_curve()
+                    w_diff = max(abs(a - b) for a, b in zip(clean_curve.weights, resubmit_curve.weights))
+                    b_diff = abs(clean_curve.bias_mpa - resubmit_curve.bias_mpa)
+                    max_weight_diff = max(max_weight_diff, w_diff)
+                    max_bias_diff = max(max_bias_diff, b_diff)
+            finally:
+                if not was_tracing:
+                    tracemalloc.stop()
+
+            clean_median_ms = statistics.median(clean_times) * 1000.0
+            resubmit_median_ms = statistics.median(resubmit_times) * 1000.0
+            time_ratio = resubmit_median_ms / clean_median_ms if clean_median_ms > 0.0 else 1.0
+            memory_ratio = resubmit_peak_kb / clean_peak_kb if clean_peak_kb > 0.0 else 1.0
+            parity_exact = max_weight_diff == 0.0 and max_bias_diff == 0.0
+            within_budget = time_ratio <= budget_ratio and memory_ratio <= budget_ratio
+            return RollbackStressResult(
+                total_cycles, max(1, int(pile_count)), resubmitted,
+                round(clean_median_ms, 4), round(resubmit_median_ms, 4), round(time_ratio, 4),
+                round(clean_peak_kb, 2), round(resubmit_peak_kb, 2), round(memory_ratio, 4),
+                max_weight_diff, max_bias_diff, parity_exact, float(budget_ratio), within_budget,
+            )
+        finally:
+            store.close()
 
     def run_memory_bench(self, items: int = 600, batches: int = 30) -> MemoryBenchResult:
         """Stream items across batches in bounded O(1) accumulator memory under tracemalloc."""

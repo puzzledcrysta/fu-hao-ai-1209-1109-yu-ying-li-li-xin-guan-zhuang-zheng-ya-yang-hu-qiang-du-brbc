@@ -103,6 +103,59 @@ class TestCliAndHttpApi(unittest.TestCase):
         self.assertEqual(rb_resp["rolled_back_to"], 1)
         self.assertEqual(rb_resp["quarantined_versions"], [2])
 
+    def test_dispatch_resubmit_after_rollback_and_adjudication_trail(self) -> None:
+        samples = self.harness.generate_synthetic_kettle(
+            pile_count=20, empty_count=1, future_count=0, condensation_count=0, sentinel_count=0,
+            seed=7101,
+        )
+        body = json.dumps(
+            {
+                "commit_key": "API-RS-01",
+                "kettle_id": "AC-01",
+                "records": [s.to_dict() for s in samples],
+            }
+        ).encode("utf-8")
+        c1, r1 = self.app.dispatch("POST", "/api/pile/kettles", body)
+        self.assertEqual(c1, 200)
+        self.assertEqual(r1["status"], "committed")
+        quarantined_version = r1["curve_version"]
+
+        rb_body = json.dumps({"target_version": 1, "reason": "api_resubmit_test"}).encode("utf-8")
+        c_rb, _ = self.app.dispatch("POST", "/api/pile/rollback", rb_body)
+        self.assertEqual(c_rb, 200)
+
+        c2, r2 = self.app.dispatch("POST", "/api/pile/kettles", body)
+        self.assertEqual(c2, 200)
+        self.assertEqual(r2["status"], "resubmitted")
+        self.assertNotEqual(r2["curve_version"], quarantined_version)
+        self.assertIsNotNone(r2["adjudication"])
+        self.assertEqual(r2["adjudication"]["decision"], "resubmit_committed")
+        self.assertEqual(r2["adjudication"]["prior_curve_version"], quarantined_version)
+
+        c_adj, adj = self.app.dispatch("GET", "/api/pile/adjudications?commit_key=API-RS-01")
+        self.assertEqual(c_adj, 200)
+        self.assertEqual(adj["count"], 1)
+        self.assertEqual(adj["adjudications"][0]["commit_key"], "API-RS-01")
+
+        # Reconciliation view carries the evidence but no quarantined-version alerts.
+        c_rec, overview = self.app.dispatch("GET", "/api/pile/reconcile?limit=10")
+        self.assertEqual(c_rec, 200)
+        self.assertEqual(len(overview["recent_adjudications"]), 1)
+
+        # Modified retransmission of the same order is rejected as a conflict.
+        tampered = [s.to_dict() for s in samples]
+        tampered[0]["early_strength_mpa"] = float(tampered[0]["early_strength_mpa"]) + 7.5
+        bad_body = json.dumps(
+            {"commit_key": "API-RS-01", "kettle_id": "AC-01", "records": tampered}
+        ).encode("utf-8")
+        c_mod, mod_resp = self.app.dispatch("POST", "/api/pile/kettles", bad_body)
+        self.assertEqual(c_mod, 409)
+        self.assertEqual(mod_resp["error"], "conflict")
+        c_adj2, adj2 = self.app.dispatch("GET", "/api/pile/adjudications?commit_key=API-RS-01")
+        self.assertEqual(c_adj2, 200)
+        decisions = [a["decision"] for a in adj2["adjudications"]]
+        self.assertIn("conflict_modified_payload", decisions)
+
     def test_ephemeral_port_http_server_smoke(self) -> None:
         server = create_http_server(host="127.0.0.1", port=0, db_path=":memory:")
         port = server.server_address[1]
@@ -143,6 +196,19 @@ class TestCliAndHttpApi(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertTrue(out["result"]["bounded_ok"])
         self.assertEqual(out["result"]["valid_processed"], 240)
+
+    def test_cli_rollback_stress_exit_zero_within_budget(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli_main(["rollback-stress", "--cycles", "10", "--pile-count", "16"])
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["command"], "rollback-stress")
+        self.assertTrue(out["result"]["within_budget"])
+        self.assertTrue(out["result"]["parity_exact"])
+        self.assertEqual(out["result"]["resubmitted_count"], 10)
+        self.assertLessEqual(out["result"]["time_ratio"], 1.5)
+        self.assertLessEqual(out["result"]["memory_ratio"], 1.5)
 
 
 if __name__ == "__main__":

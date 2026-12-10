@@ -40,6 +40,20 @@ class TestPileFuzz(unittest.TestCase):
         self.assertGreaterEqual(len(res.rollback_quarantined_versions), 1)
         self.assertGreater(res.post_rollback_clean_commit_version, res.rollback_quarantined_versions[-1])
 
+    def test_rollback_stress_resubmit_matches_clean_and_stays_within_budget(self) -> None:
+        res = self.harness.run_rollback_stress(cycles=16, pile_count=20, budget_ratio=1.5)
+        self.assertEqual(res.resubmitted_count, res.cycles)
+        # Shuffled micro-batch resubmission is bit-identical to the clean full kettle.
+        self.assertTrue(res.parity_exact)
+        self.assertEqual(res.max_weight_diff, 0.0)
+        self.assertEqual(res.max_bias_diff, 0.0)
+        # Rollback stress overhead: time and peak memory grow by at most 50%.
+        self.assertTrue(res.within_budget)
+        self.assertLessEqual(res.time_ratio, 1.5)
+        self.assertLessEqual(res.memory_ratio, 1.5)
+        self.assertGreater(res.clean_commit_median_ms, 0.0)
+        self.assertGreater(res.resubmit_peak_kb, 0.0)
+
     def test_large_rpm_offset_synthetic_kettle_normalizes_cleanly(self) -> None:
         normalizer = SlurryNormalizer()
         unshifted = self.harness.generate_synthetic_kettle(

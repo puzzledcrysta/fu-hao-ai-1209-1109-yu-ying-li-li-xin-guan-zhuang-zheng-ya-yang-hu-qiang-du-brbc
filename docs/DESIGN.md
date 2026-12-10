@@ -54,6 +54,21 @@ yard_ckpt ───────────┤                                  
 
 所有写操作在 `BEGIN IMMEDIATE` 事务中执行。当 `rollback_to_version` 触发时，高于目标版本的曲线全部被标记为 `quarantined` 且不可再被查询为激活版本，从而彻底阻断异常参数回流。
 
+### 4.1 旧号补提裁定与证据留存
+
+回滚之后，原提交键（旧号）的重试不能简单返回缓存结果——缓存里绑定的是已隔离的废版曲线与废版早强；但一刀切封死旧号又会耽误原釜的补提。系统在写事务内对重复 `commit_key` 做确定性裁定，并把每次裁定写入 `resubmit_adjudications` 证据表：
+
+1. **同指纹 + 废版 → 允许补提**：`batch_digest` 与日志一致且原绑定版本为 `quarantined` 时，同一釜原数据按当前激活曲线重新执行归约与闸门校验，提交路径生成新版本并把日志改绑到新版本（`resubmit_committed`），暂挂路径重记暂挂（`resubmit_held`）；废版下计算的架位告警随版本一并更换，保证告警始终反映当前绑定版本。由于归约层定点整数累加与切批、乱序无关，乱序分批补提产出的曲线权重与干净整釜提交比特一致。
+2. **异指纹 → 冲突**：改过读数的重传抛 `IdempotencyConflictError`（HTTP 409），记录 `conflict_modified_payload`，日志与曲线均不变。
+3. **过期期望 → 冲突**：补提或暂挂时 `expected_version` / `expected_revision_token` 与当前激活曲线不一致，抛 `OptimisticLockConflict`（HTTP 409），记录 `conflict_stale_revision`；暂挂路径与提交路径同样执行乐观锁校验，过期提交不会留下暂挂记录。
+4. **同指纹 + 有效版本 → 幂等重放**：原绑定版本仍为 `active` / `superseded` 时返回缓存结果，不重复推进版本，重试永远不会拿到废版。
+
+对账视图（`build_reconcile_overview`）经 `list_effective_flagged_racks` 联结 `kettle_commit_log` 与 `autoclave_curves`，只呈现绑定版本未被隔离的告警；废版告警保留在 `flagged_racks` 原始审计表中供追查，裁定证据可经 `GET /api/pile/adjudications` 或对账概览查询。
+
+### 4.2 回滚压测预算
+
+`pile_fuzz.PileVerificationHarness.run_rollback_stress`（CLI `rollback-stress`）对每个周期先将曲线复位到创世版本，再以干净整釜提交为基线、以回滚后乱序微批补提为受测路径，要求两者曲线权重比特一致，且补提单次调用的耗时中位数与 `tracemalloc` 峰值内存相对基线的增幅不超过 1.5 倍预算。
+
 ## 5. 二期演进预留接缝
 
 为便于后续扩展产线能力，系统在当前架构中保留了三个低耦合演进接缝：

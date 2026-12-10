@@ -65,6 +65,36 @@ class MemoryBenchResult:
 
 
 @dataclass(frozen=True)
+class RollbackStressResult:
+    """Rollback stress benchmark comparing adjudicated resubmission with clean commits.
+
+    Each cycle commits a clean full kettle (baseline), then commits, rolls back
+    to genesis, and retries the same commit_key with shuffled micro-batches,
+    triggering an adjudicated resubmission. The resubmitted curve weights must
+    be bit-identical to the clean full-kettle commit, and the per-call elapsed
+    time and tracemalloc peak must stay within ``budget_ratio`` of baseline.
+    """
+
+    cycles: int
+    pile_count: int
+    resubmitted_count: int
+    clean_commit_median_ms: float
+    resubmit_median_ms: float
+    time_ratio: float
+    clean_peak_kb: float
+    resubmit_peak_kb: float
+    memory_ratio: float
+    max_weight_diff: float
+    max_bias_diff: float
+    parity_exact: bool
+    budget_ratio: float
+    within_budget: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class FuzzSuiteReport:
     """Combined verification bundle spanning parity, fault-replay, and memory bench."""
 

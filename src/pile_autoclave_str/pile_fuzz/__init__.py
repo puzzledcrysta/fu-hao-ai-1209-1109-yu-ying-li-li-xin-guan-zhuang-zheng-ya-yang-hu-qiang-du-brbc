@@ -5,6 +5,7 @@ from .contracts import (
     FiveModeParityResult,
     FuzzSuiteReport,
     MemoryBenchResult,
+    RollbackStressResult,
 )
 from .service import PileVerificationHarness
 
@@ -14,4 +15,5 @@ __all__ = [
     "FuzzSuiteReport",
     "MemoryBenchResult",
     "PileVerificationHarness",
+    "RollbackStressResult",
 ]

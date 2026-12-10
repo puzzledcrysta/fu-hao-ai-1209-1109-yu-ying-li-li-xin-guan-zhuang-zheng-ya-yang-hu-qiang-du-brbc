@@ -32,6 +32,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_fault = sub.add_parser("fault-replay", help="Replay lock conflicts, kettle holds, and rollback isolation")
     p_fault.add_argument("--db-path", default=None, help="Optional SQLite file path for replay")
 
+    p_stress = sub.add_parser("rollback-stress", help="Stress rollback + adjudicated resubmission overhead")
+    p_stress.add_argument("--cycles", type=int, default=24, help="Rollback/resubmit cycles (default: 24)")
+    p_stress.add_argument("--pile-count", type=int, default=24, help="Piles per synthetic kettle (default: 24)")
+    p_stress.add_argument("--budget", type=float, default=1.5, help="Max allowed time/memory growth ratio (default: 1.5)")
+
     p_serve = sub.add_parser("serve", help="Start standard-library HTTP API server")
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_serve.add_argument("--port", type=int, default=18488, help="Bind port (default: 18488)")
@@ -96,6 +101,16 @@ def run_fault_replay(db_path: str | None = None) -> dict[str, object]:
     }
 
 
+def run_rollback_stress(cycles: int = 24, pile_count: int = 24, budget_ratio: float = 1.5) -> dict[str, object]:
+    """Benchmark adjudicated resubmission overhead against clean full-kettle commits."""
+    harness = PileVerificationHarness(seed=1109)
+    result = harness.run_rollback_stress(cycles=cycles, pile_count=pile_count, budget_ratio=budget_ratio)
+    return {
+        "command": "rollback-stress",
+        "result": result.to_dict(),
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for `python3 -m pile_autoclave_str.cli`."""
     parser = build_parser()
@@ -118,6 +133,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         passed = bool(payload["result"]["all_passed"])  # type: ignore[index]
         return 0 if passed else 1
+
+    if args.command == "rollback-stress":
+        payload = run_rollback_stress(cycles=args.cycles, pile_count=args.pile_count, budget_ratio=args.budget)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        result = payload["result"]  # type: ignore[index]
+        ok = bool(result["within_budget"]) and bool(result["parity_exact"])  # type: ignore[index]
+        return 0 if ok else 1
 
     if args.command == "serve":
         server = create_http_server(host=args.host, port=args.port, db_path=args.db_path)

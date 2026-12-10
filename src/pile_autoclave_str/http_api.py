@@ -23,6 +23,7 @@ ROUTES_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/pile/curves", "description": "List autoclave curing curve versions and statuses"},
     {"method": "POST", "path": "/api/pile/rollback", "description": "Atomically roll back active curve and quarantine newer versions"},
     {"method": "GET", "path": "/api/pile/reconcile", "description": "Retrieve recent MPa reconciliation snapshots and flagged racks"},
+    {"method": "GET", "path": "/api/pile/adjudications", "description": "List old-commit-key resubmission adjudication evidence"},
 )
 
 
@@ -65,6 +66,8 @@ class PileHttpApplication:
                 return self._handle_list_curves(query)
             if verb == "GET" and path == "/api/pile/reconcile":
                 return self._handle_reconcile_overview(query)
+            if verb == "GET" and path == "/api/pile/adjudications":
+                return self._handle_adjudications(query)
             if verb == "POST" and path == "/api/pile/kettles":
                 payload = self._decode_json_body(body_bytes)
                 return self._handle_submit_kettle(payload)
@@ -115,6 +118,17 @@ class PileHttpApplication:
         limit = max(1, min(200, int(limit_str)))
         overview = self._reconcile.build_reconcile_overview(limit=limit)
         return int(HTTPStatus.OK), overview.to_dict()
+
+    def _handle_adjudications(self, query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        limit_str = (query.get("limit") or ["20"])[0]
+        limit = max(1, min(200, int(limit_str)))
+        raw_key = (query.get("commit_key") or [""])[0].strip()
+        commit_key = raw_key or None
+        adjudications = self._store.list_adjudications(commit_key=commit_key, limit=limit)
+        return int(HTTPStatus.OK), {
+            "count": len(adjudications),
+            "adjudications": [a.to_dict() for a in adjudications],
+        }
 
     def _handle_submit_kettle(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         commit_key = str(payload.get("commit_key", "")).strip()
