@@ -1,0 +1,11 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18488:18488"
+    environment:
+      - PYTHONPATH=/app/src
+      - PILE_DB_PATH=/app/data/pile_autoclave.sqlite3
+    restart: unless-stopped

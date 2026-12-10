@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pile-autoclave-str"
+version = "1.0.0"
+description = "Prestressed spun concrete pile autoclave curing compressive strength micro-batch reducer and parity verifier"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+pile-autoclave-str = "pile_autoclave_str.cli:main"
